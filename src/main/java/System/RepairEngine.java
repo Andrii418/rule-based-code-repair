@@ -1,4 +1,4 @@
-package pl.edu.student.patchcraft;
+package System;
 
 import org.antlr.v4.runtime.*;
 import java.util.*;
@@ -16,7 +16,7 @@ public final class RepairEngine {
         List<Issue> issues = new ArrayList<>();
         BaseErrorListener errors = new BaseErrorListener() {
             @Override public void syntaxError(Recognizer<?, ?> recognizer, Object offendingSymbol,
-                    int line, int column, String message, RecognitionException exception) {
+                                              int line, int column, String message, RecognitionException exception) {
                 Token token = (Token) offendingSymbol;
                 issues.add(new Issue(token, line + ":" + (column + 1) + " " + message));
             }
@@ -32,6 +32,15 @@ public final class RepairEngine {
         List<String> diagnostics = new ArrayList<>();
         for (int iteration = 0; iteration < 10; iteration++) {
             Parsed parsed = parse(source);
+            Fix lexical = findLowercaseStringType(source, parsed);
+            if (lexical != null) {
+                String candidate = lexical.rewriter.getText();
+                if (parse(candidate).issues.size() < parsed.issues.size()) {
+                    source = candidate;
+                    changes.add(lexical.change);
+                    continue;
+                }
+            }
             if (!parsed.issues.isEmpty()) {
                 Issue first = parsed.issues.get(0);
                 Token previous = previousToken(parsed.tokens, first.token);
@@ -44,12 +53,34 @@ public final class RepairEngine {
                         continue;
                     }
                 }
-                if (first.token.getType() == Token.EOF
-                        && (first.message.contains("missing '}'") || first.message.contains("'}'"))) {
-                    String candidate = source + "\n}";
+                if (first.message.contains("missing '{' at") && first.token.getType() != Token.EOF) {
+                    int offset = first.token.getStartIndex();
+                    String candidate = source.substring(0, offset) + "{ " + source.substring(offset);
                     if (parse(candidate).issues.size() < parsed.issues.size()) {
                         source = candidate;
-                        changes.add(new Change("R02", first.token.getLine(), "Dodano brakującą klamrę na końcu pliku."));
+                        changes.add(new Change("R02", first.token.getLine(),
+                                "Dodano brakującą klamrę otwierającą {; sprawdź zakres bloku."));
+                        continue;
+                    }
+                }
+                if ("else".equals(first.token.getText()) && previous != null) {
+                    int offset = first.token.getStartIndex();
+                    String candidate = source.substring(0, offset) + "} " + source.substring(offset);
+                    if (parse(candidate).issues.size() < parsed.issues.size()) {
+                        source = candidate;
+                        changes.add(new Change("R02", first.token.getLine(),
+                                "Dodano brakującą klamrę zamykającą } przed else."));
+                        continue;
+                    }
+                }
+                if (first.token.getType() == Token.EOF
+                        && (first.message.contains("missing '}'") || first.message.contains("'}'"))) {
+                    int missing = unmatchedOpeningBraces(parsed.tokens);
+                    String candidate = source + "\n}".repeat(Math.min(missing, 10));
+                    if (parse(candidate).issues.size() < parsed.issues.size()) {
+                        source = candidate;
+                        changes.add(new Change("R02", first.token.getLine(),
+                                "Dodano " + missing + " brakujące klamry zamykające na końcu pliku."));
                         continue;
                     }
                 }
@@ -94,13 +125,61 @@ public final class RepairEngine {
         Parsed finalParse = parse(source);
         if (!finalParse.issues.isEmpty() && diagnostics.isEmpty())
             diagnostics.add("Pozostał błąd składni: " + finalParse.issues.get(0).message);
+        if (finalParse.issues.isEmpty()) {
+            for (JavaLiteParser.MemberContext member : finalParse.tree.classDecl().member()) {
+                JavaLiteParser.MethodDeclContext method = member.methodDecl();
+                if (method != null && !"void".equals(method.type().getText())
+                        && !containsReturn(method.block())) {
+                    diagnostics.add("Ostrzeżenie R09, linia " + method.getStart().getLine()
+                            + ": metoda " + method.ID().getText() + " nie zawiera instrukcji return.");
+                }
+            }
+        }
         return new Result(source, List.copyOf(changes), List.copyOf(diagnostics));
+    }
+
+    private static boolean containsReturn(org.antlr.v4.runtime.tree.ParseTree node) {
+        if (node instanceof JavaLiteParser.StmtContext stmt && stmt.getChildCount() > 0
+                && "return".equals(stmt.getChild(0).getText())) return true;
+        for (int i = 0; i < node.getChildCount(); i++)
+            if (containsReturn(node.getChild(i))) return true;
+        return false;
+    }
+
+    private static Fix findLowercaseStringType(String source, Parsed parsed) {
+        List<Token> tokens = parsed.tokens.getTokens().stream()
+                .filter(t -> t.getChannel() == Token.DEFAULT_CHANNEL).toList();
+        for (int i = 0; i < tokens.size(); i++) {
+            Token token = tokens.get(i);
+            if (!"string".equals(token.getText()) || i + 1 >= tokens.size()) continue;
+            String previous = i == 0 ? "" : tokens.get(i - 1).getText();
+            if (!Set.of("{", ";", "(", ",").contains(previous)) continue;
+            int next = i + 1;
+            if ("[".equals(tokens.get(next).getText()) && next + 2 < tokens.size()
+                    && "]".equals(tokens.get(next + 1).getText())) next += 2;
+            if (tokens.get(next).getType() != JavaLiteLexer.ID) continue;
+            TokenStreamRewriter rewriter = new TokenStreamRewriter(parsed.tokens);
+            rewriter.replace(token, "String");
+            return new Fix(rewriter, new Change("R06", token.getLine(),
+                    "Poprawiono nazwę typu string na String."));
+        }
+        return null;
     }
 
     private static Token previousToken(CommonTokenStream tokens, Token token) {
         int index = token.getTokenIndex() - 1;
         while (index >= 0 && tokens.get(index).getChannel() != Token.DEFAULT_CHANNEL) index--;
         return index >= 0 ? tokens.get(index) : null;
+    }
+
+    private static int unmatchedOpeningBraces(CommonTokenStream tokens) {
+        int depth = 0;
+        for (Token token : tokens.getTokens()) {
+            if (token.getChannel() != Token.DEFAULT_CHANNEL) continue;
+            if ("{".equals(token.getText())) depth++;
+            else if ("}".equals(token.getText())) depth--;
+        }
+        return Math.max(0, depth);
     }
 
     private static Token unclosedDoWhile(CommonTokenStream tokens) {
@@ -157,7 +236,29 @@ public final class RepairEngine {
         }
         @Override public Void visitStmt(JavaLiteParser.StmtContext ctx) {
             if (ctx.type() != null && ctx.ID() != null) types.put(ctx.ID().getText(), ctx.type().getText());
+            if (fix == null && !ctx.expr().isEmpty() && ctx.getChild(0) == ctx.expr(0)
+                    && ctx.expr(0) instanceof JavaLiteParser.AssignExprContext assignment
+                    && assignment.expr(0) instanceof JavaLiteParser.IdExprContext id
+                    && !types.containsKey(id.getText())) {
+                String inferred = literalType(assignment.expr(1));
+                if (inferred != null) {
+                    TokenStreamRewriter rewriter = new TokenStreamRewriter(tokens);
+                    rewriter.insertBefore(ctx.getStart(), inferred + " " + id.getText() + "; ");
+                    fix = new Fix(rewriter, new Change("R08", ctx.getStart().getLine(),
+                            "Dodano deklarację " + inferred + " " + id.getText()
+                                    + " na podstawie literału; sprawdź zakres zmiennej."));
+                    return null;
+                }
+            }
             return super.visitStmt(ctx);
+        }
+        private String literalType(JavaLiteParser.ExprContext expr) {
+            if (expr instanceof JavaLiteParser.IntExprContext) return "int";
+            if (expr instanceof JavaLiteParser.DecimalExprContext) return "double";
+            if (expr instanceof JavaLiteParser.StringExprContext) return "String";
+            if (expr instanceof JavaLiteParser.LiteralExprContext literal
+                    && !"null".equals(literal.getText())) return "boolean";
+            return null;
         }
         @Override public Void visitForInit(JavaLiteParser.ForInitContext ctx) {
             if (ctx.type() != null && ctx.ID() != null) types.put(ctx.ID().getText(), ctx.type().getText());
@@ -197,6 +298,15 @@ public final class RepairEngine {
                 offer("R05", operator, "<", "Granica indeksowania tablicy: <= zmieniono na <.");
             }
             return super.visitBinaryExpr(ctx);
+        }
+        @Override public Void visitMemberExpr(JavaLiteParser.MemberExprContext ctx) {
+            if (fix == null && "lenght".equals(ctx.ID().getText())
+                    && ctx.expr() instanceof JavaLiteParser.IdExprContext
+                    && types.getOrDefault(ctx.expr().getText(), "").endsWith("[]")) {
+                offer("R07", ctx.ID().getSymbol(), "length",
+                        "Poprawiono arr.lenght na arr.length dla tablicy.");
+            }
+            return super.visitMemberExpr(ctx);
         }
         private boolean insideLoopCondition(JavaLiteParser.BinaryExprContext expr) {
             org.antlr.v4.runtime.RuleContext parent = expr.getParent();

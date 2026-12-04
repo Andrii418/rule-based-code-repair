@@ -1,4 +1,4 @@
-package pl.edu.student.patchcraft;
+package System;
 
 import javax.swing.*;
 import java.awt.*;

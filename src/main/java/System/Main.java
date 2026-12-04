@@ -1,4 +1,4 @@
-package pl.edu.student.patchcraft;
+package System;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
@@ -21,6 +21,6 @@ public final class Main {
             System.out.printf("%s, linia %d: %s%n", c.rule(), c.line(), c.explanation());
         for (String d : result.diagnostics()) System.err.println(d);
         System.out.printf("Zapisano %s; liczba zmian: %d%n", args[1], result.changes().size());
-        if (!result.diagnostics().isEmpty()) System.exit(1);
+        if (result.diagnostics().stream().anyMatch(d -> !d.startsWith("Ostrzeżenie"))) System.exit(1);
     }
 }
