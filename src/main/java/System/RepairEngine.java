@@ -9,7 +9,8 @@ import java.util.Map;
 public final class RepairEngine {
     public record Change(String rule, int line, String explanation) {}
     public record Result(String source, List<Change> changes, List<String> diagnostics) {}
-    private record Issue(Token token, String message, boolean expectsBraceAfterHeader) {}
+    private record Issue(Token token, String message, boolean expectsBraceAfterHeader,
+                         Token braceIndentAnchorBeforeCatch) {}
     private record Parsed(JavaLiteParser.ProgramContext tree, CommonTokenStream tokens, List<Issue> issues) {}
 
     private Parsed parse(String source) {
@@ -22,15 +23,25 @@ public final class RepairEngine {
                                               int line, int column, String message, RecognitionException exception) {
                 Token token = offendingSymbol instanceof Token reported ? reported : null;
                 boolean expectsBraceAfterHeader = false;
-                if (recognizer instanceof JavaLiteParser javaParser
-                        && exception instanceof InputMismatchException mismatch) {
+                Token braceIndentAnchorBeforeCatch = null;
+                if (recognizer instanceof JavaLiteParser javaParser) {
                     var context = javaParser.getContext();
-                    expectsBraceAfterHeader = (context instanceof JavaLiteParser.ClassDeclContext
+                    expectsBraceAfterHeader = exception instanceof InputMismatchException mismatch
+                            && (context instanceof JavaLiteParser.ClassDeclContext
                             || context instanceof JavaLiteParser.MethodDeclContext)
                             && mismatch.getExpectedTokens().contains(JavaLiteParser.LBRACE);
+                    if (token != null && "catch".equals(token.getText())
+                            && context instanceof JavaLiteParser.BlockContext block
+                            && isTryOrCatchBody(block)
+                            && javaParser.getExpectedTokens().toList().stream().anyMatch(type ->
+                            "'}'".equals(javaParser.getVocabulary().getLiteralName(type)))) {
+                        var statements = block.stmt();
+                        braceIndentAnchorBeforeCatch = statements.isEmpty() ? block.getParent().getStart()
+                                : statements.get(statements.size() - 1).getStart();
+                    }
                 }
                 issues.add(new Issue(token, line + ":" + (column + 1) + " " + message,
-                        expectsBraceAfterHeader));
+                        expectsBraceAfterHeader, braceIndentAnchorBeforeCatch));
             }
         };
         lexer.removeErrorListeners(); lexer.addErrorListener(errors);
@@ -61,13 +72,14 @@ public final class RepairEngine {
                     }
                 }
                 if ((first.expectsBraceAfterHeader || first.message.contains("missing '{' at"))
-                        && first.token.getType() != Token.EOF) {
-                    int offset = first.token.getStartIndex();
-                    String candidate = source.substring(0, offset) + "{ " + source.substring(offset);
+                        && first.token.getType() != Token.EOF && previous != null) {
+                    int offset = source.offsetByCodePoints(0, previous.getStopIndex() + 1);
+                    String brace = Character.isWhitespace(source.charAt(offset)) ? " {" : " { ";
+                    String candidate = source.substring(0, offset) + brace + source.substring(offset);
                     if (parse(candidate).issues.size() < parsed.issues.size()) {
                         source = candidate;
-                        changes.add(new Change("R02", first.token.getLine(),
-                                "Dodano brakującą klamrę otwierającą {; sprawdź zakres bloku."));
+                        changes.add(new Change("R02", previous.getLine(),
+                                "Dodano klamrę otwierającą po nagłówku. Sprawdź zakres bloku."));
                         continue;
                     }
                 }
@@ -81,14 +93,25 @@ public final class RepairEngine {
                         continue;
                     }
                 }
-                if (first.token.getType() == Token.EOF
-                        && (first.message.contains("missing '}'") || first.message.contains("'}'"))) {
-                    int missing = unmatchedOpeningBraces(parsed.tokens);
-                    String candidate = source + "\n}".repeat(Math.min(missing, 10));
+                if (first.braceIndentAnchorBeforeCatch != null) {
+                    String candidate = insertBraceBeforeCatch(source, first, previous);
                     if (parse(candidate).issues.size() < parsed.issues.size()) {
                         source = candidate;
                         changes.add(new Change("R02", first.token.getLine(),
-                                "Dodano " + missing + " brakujące klamry zamykające na końcu pliku."));
+                                "Dodano brakującą klamrę } przed catch."));
+                        continue;
+                    }
+                }
+                if (first.token.getType() == Token.EOF
+                        && (first.message.contains("missing '}'") || first.message.contains("'}'"))) {
+                    int missing = Math.min(unmatchedOpeningBraces(parsed.tokens), 10);
+                    String candidate = source + "\n}".repeat(missing);
+                    if (parse(candidate).issues.size() < parsed.issues.size()) {
+                        source = candidate;
+                        String explanation = missing == 1
+                                ? "Dodano brakującą klamrę zamykającą na końcu pliku."
+                                : "Dodano brakujące klamry zamykające na końcu pliku (" + missing + ").";
+                        changes.add(new Change("R02", first.token.getLine(), explanation));
                         continue;
                     }
                 }
@@ -158,6 +181,37 @@ public final class RepairEngine {
         int index = token.getTokenIndex() - 1;
         while (index >= 0 && tokens.get(index).getChannel() != Token.DEFAULT_CHANNEL) index--;
         return index >= 0 ? tokens.get(index) : null;
+    }
+
+    private static boolean isTryOrCatchBody(JavaLiteParser.BlockContext block) {
+        return block.getParent() instanceof JavaLiteParser.CatchClauseContext
+                || (block.getParent() instanceof JavaLiteParser.StmtContext stmt
+                && "try".equals(stmt.getStart().getText()));
+    }
+
+    private static String insertBraceBeforeCatch(String source, Issue issue, Token previous) {
+        Token catchToken = issue.token;
+        // Zachowaj istniejący zapis "} catch" w jednym wierszu.
+        boolean keepBraceWithCatch = previous != null && "}".equals(previous.getText())
+                && previous.getLine() == catchToken.getLine();
+        Token anchor = keepBraceWithCatch ? previous : catchToken;
+        int offset = source.offsetByCodePoints(0, anchor.getStartIndex());
+        int lineStart = source.lastIndexOf('\n', offset - 1) + 1;
+        String prefix = source.substring(lineStart, offset);
+        String insertion = "} ";
+        if (prefix.isBlank()) {
+            String extraIndent = "";
+            if (keepBraceWithCatch) {
+                int statement = source.offsetByCodePoints(0, issue.braceIndentAnchorBeforeCatch.getStartIndex());
+                String statementIndent = source.substring(source.lastIndexOf('\n', statement - 1) + 1, statement);
+                if (statementIndent.isBlank() && statementIndent.startsWith(prefix)) {
+                    extraIndent = statementIndent.substring(prefix.length());
+                }
+            }
+            String newline = lineStart >= 2 && source.charAt(lineStart - 2) == '\r' ? "\r\n" : "\n";
+            insertion = extraIndent + "}" + newline + prefix;
+        }
+        return source.substring(0, offset) + insertion + source.substring(offset);
     }
 
     private static int unmatchedOpeningBraces(CommonTokenStream tokens) {

@@ -56,8 +56,80 @@ class ExtendedSyntaxTest {
         var result = engine.repair(input);
         assertTrue(result.diagnostics().isEmpty(), result.toString());
         assertEquals(List.of("R02"), result.changes().stream().map(RepairEngine.Change::rule).toList());
-        assertEquals(FILTER_EXAMPLE.replace("example.web.OtherException {\n        String",
-                "example.web.OtherException\n        { String"), result.source());
+        assertEquals(FILTER_EXAMPLE, result.source());
+    }
+
+    @Test void placesOpeningBraceOnCatchHeaderLine() {
+        String expected = """
+                class Demo {
+                    void run() {
+                        try {
+                            work();
+                        } catch (Exception e) { // log failure
+                            report(e);
+                        }
+                    }
+                }
+                """.replace("\n", "\r\n");
+        String input = expected.replace("catch (Exception e) {", "catch (Exception e)");
+
+        var result = engine.repair(input);
+
+        assertTrue(result.diagnostics().isEmpty(), result.toString());
+        assertEquals(expected, result.source());
+        assertEquals(1, result.changes().size());
+        assertEquals("R02", result.changes().get(0).rule());
+        assertEquals(5, result.changes().get(0).line());
+    }
+
+    @Test void repairsBraceBeforeCatchAndFinalClassBrace() {
+        String expected = """
+                class Demo {
+                    void run() {
+                        try {
+                            if (ready()) {
+                                if (allowed()) {
+                                    work();
+                                }
+                            }
+                        } catch (Exception e) {
+                            report(e);
+                        }
+                        finish();
+                    }
+                }
+                """.stripTrailing();
+        String input = expected.replace("            }\n        } catch", "        } catch");
+        input = input.substring(0, input.lastIndexOf('}')).stripTrailing();
+
+        var result = engine.repair(input);
+
+        assertTrue(result.diagnostics().isEmpty(), result.toString());
+        assertEquals(expected, result.source());
+        assertEquals(List.of("R02", "R02"), result.changes().stream().map(RepairEngine.Change::rule).toList());
+        assertUnchanged(result.source());
+    }
+
+    @Test void repairsMissingClosingBraceBetweenCatchClauses() {
+        String expected = "class Demo { void run() { try { work(); } "
+                + "catch (IllegalArgumentException e) { report(e); } catch (Exception e) {} } }";
+        String input = expected.replace("report(e); } catch", "report(e); catch");
+
+        var result = engine.repair(input);
+
+        assertTrue(result.diagnostics().isEmpty(), result.toString());
+        assertEquals(expected, result.source());
+        assertEquals(List.of("R02"), result.changes().stream().map(RepairEngine.Change::rule).toList());
+    }
+
+    @Test void reportsCatchOutsideTryWithoutInsertingBrace() {
+        String input = "class Demo { void run() { work(); catch (Exception e) {} } }";
+
+        var result = engine.repair(input);
+
+        assertEquals(input, result.source());
+        assertTrue(result.changes().isEmpty(), result.toString());
+        assertFalse(result.diagnostics().isEmpty());
     }
 
     @Test void repairsLowercaseStringTypeAfterAnnotation() {
