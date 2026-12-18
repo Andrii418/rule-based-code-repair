@@ -8,7 +8,9 @@ import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+/** Sprawdza obsługę rozszerzonej składni przez gramatykę JavaLite i silnik napraw. */
 class ExtendedSyntaxTest {
+    // Poprawny przykład jest punktem odniesienia dla testów z celowo usuniętym znakiem.
     private static final String FILTER_EXAMPLE = """
             package example;
 
@@ -60,6 +62,7 @@ class ExtendedSyntaxTest {
     }
 
     @Test void placesOpeningBraceOnCatchHeaderLine() {
+        // Porównanie całego wyniku chroni zakończenia CRLF i położenie komentarza przy klamrze.
         String expected = """
                 class Demo {
                     void run() {
@@ -160,6 +163,7 @@ class ExtendedSyntaxTest {
     @Test void groupsNegatedCallBeforeLogicalOperatorsAndAssignment() {
         var tokens = new CommonTokenStream(new JavaLiteLexer(CharStreams.fromString("x = a || b && !obj.ready()")));
         var parser = new JavaLiteParser(tokens);
+        // Wchodzimy w kolejne gałęzie drzewa, aby sprawdzić priorytet operatorów i wywołania metody.
         var assignment = assertInstanceOf(JavaLiteParser.AssignExprContext.class, parser.expr());
         assertEquals(0, parser.getNumberOfSyntaxErrors());
         var or = assertInstanceOf(JavaLiteParser.BinaryExprContext.class, assignment.expr(1));

@@ -1,0 +1,21 @@
+name: Testy Maven
+
+on: pull_request
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Zainstaluj JDK 17
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Uruchom testy
+        run: sh ./mvnw --batch-mode --no-transfer-progress test

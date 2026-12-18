@@ -1,5 +1,7 @@
 grammar JavaLite;
 
+// Program zawiera jedną klasę. Deklaracja pakietu i importy są opcjonalne.
+// parser.program() tworzy korzeń drzewa rozbioru, a EOF wymaga dotarcia do końca wejścia.
 program: packageDecl? importDecl* classDecl EOF;
 packageDecl: 'package' qualifiedName ';';
 importDecl: 'import' staticImport='static'? qualifiedName ('.' wildcard='*')? ';';
@@ -15,19 +17,23 @@ params: param (',' param)*;
 param: annotation* type ID ('[' ']')?;
 type: ('int' | 'double' | 'boolean' | 'void' | qualifiedName) ('[' ']')?;
 block: LBRACE stmt* '}';
+// Etykieta loopCondition oddziela warunek pętli for od wyrażenia aktualizującego.
 stmt
     : block
     | type ID ('=' expr)? ';'
     | 'if' '(' expr ')' stmt ('else' stmt)?
-    | 'while' '(' expr ')' stmt
+    | 'while' '(' loopCondition=expr ')' stmt
     | 'do' stmt 'while' '(' expr ')' ';'
-    | 'for' '(' forInit? ';' expr? ';' expr? ')' stmt
+    | 'for' '(' forInit? ';' loopCondition=expr? ';' expr? ')' stmt
     | 'try' block catchClause+
+    // W instrukcji `return a == b;` wyrażenie `a == b` jest dzieckiem węzła stmt.
     | 'return' expr? ';'
     | expr ';'
     ;
 catchClause: 'catch' '(' qualifiedName ID ')' block;
 forInit: type ID ('=' expr)? | expr;
+// Kolejność leworekurencyjnych alternatyw ustala priorytet operatorów.
+// Alternatywy z etykietą # BinaryExpr tworzą węzły BinaryExprContext odwiedzane przez visitBinaryExpr.
 expr
     : expr '.' ID '(' args? ')'                    # MethodCallExpr
     | expr '.' ID                                 # MemberExpr
@@ -57,6 +63,7 @@ ID: [a-zA-Z_][a-zA-Z_0-9]*;
 DECIMAL: [0-9]+ '.' [0-9]+;
 INT: [0-9]+;
 STRING: '"' ('\\' . | ~["\\])* '"';
+// Kanał ukryty przechowuje komentarze i odstępy dla mechanizmu naprawy.
 LINE_COMMENT: '//' ~[\r\n]* -> channel(HIDDEN);
 BLOCK_COMMENT: '/*' .*? '*/' -> channel(HIDDEN);
 WS: [ \t\r\n]+ -> channel(HIDDEN);
